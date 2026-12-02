@@ -9,6 +9,15 @@ tracked in git commit history only, not here.
 
 ## 2026-12-02
 
+### 0.19 - Whole threads open again
+
+**Fixed**
+- `read_conversation` failed on every thread with Graph's `InefficientFilter`: it
+  sorted by `receivedDateTime` on a query filtered by `conversationId`. It now sorts
+  the messages itself, oldest first.
+- `read_conversation` returned only Graph's first page (10 messages). It now follows
+  every page.
+
 ### 0.18 - A restart no longer signs clients out
 
 **Changed**

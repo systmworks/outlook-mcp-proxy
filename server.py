@@ -41,7 +41,7 @@ log = logging.getLogger("outlook_mcp")
 
 # Keep in step with the newest CHANGELOG.md entry. Logged at startup and reported to
 # MCP clients, so a deployed container's version can be confirmed.
-VERSION = "0.18"
+VERSION = "0.19"
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -649,12 +649,15 @@ async def read_message(message_id: str) -> dict:
 async def read_conversation(conversation_id: str) -> list[dict]:
     """Read all messages in a conversation (Outlook's equivalent of a Gmail
     thread), oldest first. Graph has no single "get whole thread" call, so this
-    lists messages filtered by conversationId."""
-    return await _call_list("GET", f"{ME}/messages", params={
+    lists messages filtered by conversationId, every page of them. Sorted here:
+    Graph answers InefficientFilter to a $orderby on a property the $filter
+    doesn't name."""
+    messages = await _call_list_all("GET", f"{ME}/messages", params={
         "$filter": f"conversationId eq '{_escape_odata_literal(conversation_id)}'",
-        "$orderby": "receivedDateTime asc",
         "$select": _MESSAGE_SELECT,
+        "$top": 100,
     })
+    return sorted(messages, key=lambda m: m.get("receivedDateTime") or "")
 
 
 @mcp.tool
