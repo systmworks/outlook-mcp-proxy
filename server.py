@@ -26,6 +26,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -40,7 +41,7 @@ log = logging.getLogger("outlook_mcp")
 
 # Keep in step with the newest CHANGELOG.md entry. Logged at startup and reported to
 # MCP clients, so a deployed container's version can be confirmed.
-VERSION = "0.17"
+VERSION = "0.18"
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
@@ -150,7 +151,13 @@ def _client() -> httpx.AsyncClient:
 
 
 # ── In-memory stores ───────────────────────────────────────────────────────────
-# Fine for single-process personal use; restart clears sessions (re-auth needed).
+# Sessions live here while the process runs. A restart (every deploy) empties them,
+# so the client JWT also carries the Microsoft refresh token, encrypted with a key
+# derived from JWT_SECRET: the first request after a restart rebuilds its session from
+# it (_restore_session) instead of forcing a reconnect. Nothing is written to disk.
+
+_MRT_KEY = Fernet(base64.urlsafe_b64encode(
+    hashlib.sha256(b"ms-refresh-token:" + JWT_SECRET.encode()).digest()))
 
 _state_store: dict[str, dict] = {}   # our_state  → {..., "created": ts}
 _code_store: dict[str, dict] = {}    # our_code   → {jti, email, code_challenge, ..., "created": ts}
@@ -272,6 +279,27 @@ async def _refresh(jti: str) -> str:
         log.info("session %s: refreshed, new expiry in %.0fs (now=%.0f, expiry=%.0f)",
                  jti, d["expiry"] - time.time(), time.time(), d["expiry"])
         return d["access_token"]
+
+
+def _restore_session(payload: dict) -> None:
+    """Rebuild a session the process lost (a restart) from the JWT's encrypted refresh
+    token. Its access token is empty and already expired, so the next call refreshes it."""
+    jti = payload["jti"]
+    if jti in _token_store or not payload.get("mrt"):
+        return
+    try:
+        refresh_token = _MRT_KEY.decrypt(payload["mrt"].encode()).decode()
+    except (InvalidToken, ValueError) as e:
+        raise ReauthRequired("refresh token in the JWT could not be read") from e
+    _token_store[jti] = {
+        "access_token": "",
+        "refresh_token": refresh_token,
+        "expiry": 0,
+        "email": payload["email"],
+        "read_only": payload.get("read_only", False),
+        "jwt_exp": payload["exp"],
+    }
+    log.info("session %s: restored from its JWT after a restart", jti)
 
 
 async def _ms_access_token(jti: str) -> str:
@@ -1278,13 +1306,17 @@ async def _token(req: Request) -> JSONResponse:
 
     now = int(time.time())
     exp = now + 86400 * 30
-    token = jwt.encode({
+    claims = {
         "jti": code_data["jti"],
         "email": code_data["email"],
         "read_only": code_data.get("read_only", False),
         "iat": now,
         "exp": exp,
-    }, JWT_SECRET, algorithm="HS256")
+    }
+    refresh_token = _token_store.get(code_data["jti"], {}).get("refresh_token")
+    if refresh_token:
+        claims["mrt"] = _MRT_KEY.encrypt(refresh_token.encode()).decode()
+    token = jwt.encode(claims, JWT_SECRET, algorithm="HS256")
 
     if code_data["jti"] in _token_store:
         _token_store[code_data["jti"]]["jwt_exp"] = exp
@@ -1416,6 +1448,7 @@ class _App:
                     return
                 try:
                     payload = jwt.decode(auth[7:], JWT_SECRET, algorithms=["HS256"])
+                    _restore_session(payload)
                     await _ms_access_token(payload["jti"])  # fail fast on a dead/revoked session
                 except jwt.PyJWTError as e:
                     log.info("rejected MCP request: invalid/expired JWT (%s)", e)

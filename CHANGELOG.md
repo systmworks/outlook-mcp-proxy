@@ -7,6 +7,18 @@ version order, starting at 0.1. Administrative changes (documentation, README/SE
 CI/tooling config, LICENSE, dependency pins, changelog maintenance itself, etc.) are
 tracked in git commit history only, not here.
 
+## 2026-12-02
+
+### 0.18 - A restart no longer signs clients out
+
+**Changed**
+- Sessions lived only in memory, so every restart or redeploy answered the next
+  request with 401 and the client had to reconnect. The client JWT now also carries
+  the Microsoft refresh token, encrypted (Fernet, key derived from `JWT_SECRET`).
+  The first request after a restart rebuilds its session from it and refreshes the
+  access token. Nothing is written to disk. Rotating `JWT_SECRET` still signs every
+  client out, as before.
+
 ## 2026-10-03
 
 ### 0.17 - Report the server version to clients
