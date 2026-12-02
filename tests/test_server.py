@@ -165,15 +165,32 @@ async def test_read_message_fetches_attachments_when_present_and_excludes_inline
 
 
 @respx.mock
-async def test_read_conversation_orders_by_received_date_time():
+async def test_read_conversation_sorts_oldest_first_without_orderby():
+    # Graph answers 400 InefficientFilter to $orderby=receivedDateTime alongside a
+    # conversationId $filter (seen live on every thread), so sorting happens here.
     route = respx.get(f"{server.ME}/messages").mock(return_value=httpx.Response(200, json={
-        "value": [{"id": "m1"}, {"id": "m2"}],
+        "value": [{"id": "m2", "receivedDateTime": "2026-10-02T00:00:00Z"},
+                  {"id": "m1", "receivedDateTime": "2026-10-01T00:00:00Z"}],
     }))
     results = await server.read_conversation("c1")
     assert [m["id"] for m in results] == ["m1", "m2"]
     params = route.calls.last.request.url.params
     assert params["$filter"] == "conversationId eq 'c1'"
-    assert params["$orderby"] == "receivedDateTime asc"
+    assert "$orderby" not in params
+
+
+@respx.mock
+async def test_read_conversation_follows_every_page():
+    page2 = f"{server.ME}/messages?page=2"
+    respx.get(page2).mock(return_value=httpx.Response(200, json={
+        "value": [{"id": "m2", "receivedDateTime": "2026-10-02T00:00:00Z"}],
+    }))
+    respx.get(f"{server.ME}/messages").mock(return_value=httpx.Response(200, json={
+        "value": [{"id": "m1", "receivedDateTime": "2026-10-01T00:00:00Z"}],
+        "@odata.nextLink": page2,
+    }))
+    results = await server.read_conversation("c1")
+    assert [m["id"] for m in results] == ["m1", "m2"]
 
 
 @respx.mock
